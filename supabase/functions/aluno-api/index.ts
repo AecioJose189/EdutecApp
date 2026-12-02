@@ -5,10 +5,26 @@
 //   minhas_turmas    {}                          → { turmas: [Turma] }
 //   aceitar_convite  { codigo }                  → { turma: Turma, ja_era_membro }
 //   entrar_sessao    { token, entrar_na_turma? } → { tentativa_id, iniciada_em, prazo_em, ja_enviada, atividade }
+//                    (fase 2b: alternativas na ordem da tentativa; o site rotula A, B, C pela posição)
 //                    (fase 2: quem não é da turma recebe nao_matriculado com { turma: {id, nome, codigo} };
 //                     com entrar_na_turma: true é matriculado e entra — docs/contrato-api-fase2.md)
 //   enviar_respostas { tentativa_id, respostas } → { acertos, total_multipla_escolha, abertas_aguardando_correcao }
+//                    (fase 2b: cada resposta pode ter confianca "certeza" | "acho" | "chute"; o BKT não muda)
 //   meu_grafo        { turma_id }                → { conceitos: [{ nome, prerequisitos, dominio, estado, n_respostas }] }
+//   (fase 2, docs/contrato-api-fase2.md)
+//   enviar_respostas também devolve questoes: [{ questao_id, acertou: true | false | null }] (null = aberta)
+//   minhas_atividades { turma_id? }              → { atividades: [{ tentativa_id, atividade, turma, enviada_em,
+//                                                     acertos, total_multipla_escolha, gabarito_liberado }] }
+//   revisao_tentativa { tentativa_id }           → { atividade, gabarito_liberado, acertos, total_multipla_escolha,
+//                                                     questoes }  (gabarito só com a sessão encerrada)
+//   (fase 4, revisão espaçada com flashcards — docs/contrato-api-fase2.md; fora do BKT)
+//   revisao_baralho   { turma_id?, limite? }     → { cartoes: [Cartao], pendentes_hoje, total_cartoes }  (sem gabarito)
+//   revisao_responder { cartao_id, alternativa_id, confianca? }
+//                                                → { acertou, alternativa_correta, alternativas, nova_caixa,
+//                                                    proxima_revisao, contou_para_caixa }
+//   revisao_resumo    { turma_id? }              → { turmas: [{ turma, pendentes_hoje, total_cartoes,
+//                                                    cartoes_por_caixa, treinos_7_dias, acertos_7_dias,
+//                                                    conceitos_com_mais_cartoes }] }
 // Turma: { id, nome, codigo, professor_nome }
 // Erro: { erro: <código>, mensagem: <texto para o aluno> } com status 4xx/5xx.
 //
@@ -16,7 +32,8 @@
 // token ausente ou ilegível → qr_expirado; código de convite fora do formato → convite_invalido;
 // turma_id ou tentativa_id inválidos ou de outra pessoa → nao_matriculado; ação desconhecida → erro_interno (400).
 //
-// O gabarito nunca sai daqui: as questões vêm de atividades.questoes_aluno e a correção é feita no
+// O gabarito nunca sai daqui: as questões vêm de atividades.questoes_aluno (por questoes_da_tentativa,
+// com as alternativas na ordem da tentativa) e a correção é feita no
 // Postgres (enviar_tentativa), que também chama o BKT. RN13: no BKT o aluno é só o uuid.
 
 import { type Cliente, clienteServico, type Usuario, usuarioDoPedido } from "../_shared/auth.ts";
@@ -47,6 +64,11 @@ const ACOES: Record<string, (u: Usuario, corpo: Corpo) => Promise<unknown>> = {
   entrar_sessao: entrarSessao,
   enviar_respostas: enviarRespostas,
   meu_grafo: meuGrafo,
+  minhas_atividades: minhasAtividades,
+  revisao_tentativa: revisaoTentativa,
+  revisao_baralho: revisaoBaralho,
+  revisao_responder: revisaoResponder,
+  revisao_resumo: revisaoResumo,
 };
 
 Deno.serve(async (req) => {
@@ -144,7 +166,6 @@ interface SessaoLinha {
     id: string;
     titulo: string;
     tempo_minutos: number | null;
-    questoes_aluno: unknown[];
     turma: { id: string; nome: string; codigo: string; professor_id: string };
   };
 }
@@ -167,7 +188,7 @@ async function entrarSessao(u: Usuario, corpo: Corpo) {
   const { data, error } = await servico
     .from("sessoes")
     .select(`id, aberta, entrada_aberta, segredo,
-      atividade:atividades(id, titulo, tempo_minutos, questoes_aluno, turma:turmas(id, nome, codigo, professor_id))`)
+      atividade:atividades(id, titulo, tempo_minutos, turma:turmas(id, nome, codigo, professor_id))`)
     .eq("id", lido.sessaoId)
     .maybeSingle();
   if (error) throw falhaBanco("abrir a sessão", error);
@@ -215,6 +236,10 @@ async function entrarSessao(u: Usuario, corpo: Corpo) {
     tentativa = await criarTentativa(servico, sessao, u.id);
   }
 
+  // Fase 2b: alternativas na ordem própria desta tentativa (estável ao recarregar; ids originais).
+  const { data: questoes, error: erroQuestoes } = await servico.rpc("questoes_da_tentativa", { tentativa: tentativa.id });
+  if (erroQuestoes || !questoes) throw falhaBanco("carregar as questões", erroQuestoes ?? { message: "sem questões" });
+
   return {
     tentativa_id: tentativa.id,
     iniciada_em: iso(tentativa.iniciada_em),
@@ -224,7 +249,7 @@ async function entrarSessao(u: Usuario, corpo: Corpo) {
       id: sessao.atividade.id,
       titulo: sessao.atividade.titulo,
       turma: { id: turma.id, nome: turma.nome, codigo: turma.codigo },
-      questoes: sessao.atividade.questoes_aluno,
+      questoes,
     },
   };
 }
@@ -271,6 +296,8 @@ async function enviarRespostas(u: Usuario, corpo: Corpo) {
       questao_id: String(item.questao_id ?? ""),
       ...(typeof item.alternativa_id === "string" ? { alternativa_id: item.alternativa_id } : {}),
       ...(typeof item.texto === "string" ? { texto: item.texto.slice(0, 10_000) } : {}),
+      // Fase 2b: "certeza" | "acho" | "chute"; outro valor o Postgres trata como não informado.
+      ...(typeof item.confianca === "string" ? { confianca: item.confianca.slice(0, 20) } : {}),
     };
   });
 
@@ -287,11 +314,92 @@ async function enviarRespostas(u: Usuario, corpo: Corpo) {
     throw falhaBanco("enviar as respostas", error);
   }
   const r = (data as Record<string, number>[])[0];
+
+  // Fase 2: quais questões acertou (sem a alternativa correta: o gabarito só sai com a sessão encerrada).
+  const { data: enviada, error: erroLeitura } = await clienteServico()
+    .from("tentativas").select("respostas").eq("id", tentativa).single();
+  if (erroLeitura) throw falhaBanco("ler o resultado", erroLeitura);
+  const registro = (enviada?.respostas ?? []) as { questao_id: string; tipo: string; correta: boolean | null }[];
+
   return {
     acertos: r.acertos,
     total_multipla_escolha: r.total_multipla_escolha,
     abertas_aguardando_correcao: r.abertas_aguardando_correcao,
+    questoes: registro.map((q) => ({
+      questao_id: q.questao_id,
+      acertou: q.tipo === "aberta" ? null : q.correta === true,
+    })),
   };
+}
+
+// ---------- revisão (fase 2) ----------
+// A regra de revelação fica no Postgres (minhas_atividades / revisao_tentativa, migration 20261127130000).
+
+async function minhasAtividades(u: Usuario, corpo: Corpo) {
+  const turma = corpo.turma_id == null || corpo.turma_id === "" ? null : String(corpo.turma_id);
+  if (turma !== null && !UUID.test(turma)) {
+    throw new ErroAluno("nao_matriculado", "Você não está nesta turma.", 403);
+  }
+  const { data, error } = await clienteServico().rpc("minhas_atividades", { aluno: u.id, turma });
+  if (error) throw falhaBanco("carregar suas atividades", error);
+  return data;
+}
+
+async function revisaoTentativa(u: Usuario, corpo: Corpo) {
+  const tentativa = String(corpo.tentativa_id ?? "");
+  const naoEncontrada = new ErroAluno("nao_matriculado", "Atividade não encontrada entre as suas.", 403);
+  if (!UUID.test(tentativa)) throw naoEncontrada;
+  const { data, error } = await clienteServico().rpc("revisao_tentativa", { tentativa, aluno: u.id });
+  if (error) {
+    if (error.code === "LU403") throw naoEncontrada;
+    throw falhaBanco("carregar a revisão", error);
+  }
+  return data;
+}
+
+// ---------- revisão espaçada (fase 4) ----------
+// Regras no Postgres (migration 20261130120000): só múltipla escolha de atividades com a sessão encerrada
+// (e nenhuma aberta), caixas de Leitner 1..3, treino fora do BKT (tabela treinos, só inserção).
+
+/** turma_id opcional: ausente/vazio = todas as turmas; fora do formato = nao_matriculado. */
+function turmaOpcional(corpo: Corpo): string | null {
+  const turma = corpo.turma_id == null || corpo.turma_id === "" ? null : String(corpo.turma_id);
+  if (turma !== null && !UUID.test(turma)) throw new ErroAluno("nao_matriculado", "Você não está nesta turma.", 403);
+  return turma;
+}
+
+async function revisaoBaralho(u: Usuario, corpo: Corpo) {
+  const turma = turmaOpcional(corpo);
+  const n = Number(corpo.limite ?? 10);
+  const limite = Number.isFinite(n) ? Math.min(50, Math.max(1, Math.trunc(n))) : 10;
+  const { data, error } = await clienteServico().rpc("revisao_baralho", { aluno: u.id, turma, limite });
+  if (error) throw falhaBanco("montar o baralho", error);
+  return data;
+}
+
+async function revisaoResponder(u: Usuario, corpo: Corpo) {
+  const cartao = String(corpo.cartao_id ?? "");
+  const naoEncontrado = new ErroAluno("nao_matriculado",
+    "Este cartão não está disponível. Atualize a lista de revisão.", 403);
+  if (!UUID.test(cartao)) throw naoEncontrado;
+  const alternativa = typeof corpo.alternativa_id === "string" ? corpo.alternativa_id.slice(0, 5) : "";
+  if (!alternativa) throw new ErroAluno("erro_interno", "Escolha uma alternativa.", 400);
+  const confianca = typeof corpo.confianca === "string" ? corpo.confianca.slice(0, 20) : null;
+
+  const { data, error } = await clienteServico().rpc("revisao_responder", { aluno: u.id, cartao, alternativa, confianca });
+  if (error) {
+    if (error.code === "LU403") throw naoEncontrado;
+    if (error.code === "LU400") throw new ErroAluno("erro_interno", "Alternativa inválida.", 400);
+    throw falhaBanco("registrar o treino", error);
+  }
+  return data;
+}
+
+async function revisaoResumo(u: Usuario, corpo: Corpo) {
+  const turma = turmaOpcional(corpo);
+  const { data, error } = await clienteServico().rpc("revisao_resumo", { aluno: u.id, turma });
+  if (error) throw falhaBanco("carregar o resumo da revisão", error);
+  return data;
 }
 
 // ---------- grafo do aluno ----------

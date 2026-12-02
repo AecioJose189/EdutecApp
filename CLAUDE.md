@@ -246,7 +246,7 @@ só depois de conferir o papel na turma):
 - Ao vivo no desktop: Realtime `postgres_changes` em `public.tentativas` com filtro `sessao_id=eq.<id>`
   e o JWT do professor (INSERT = entrou; UPDATE com `enviada_em` = enviou).
 
-Testes: pgTAP (8 arquivos, 119 testes, inclusive `rls.test.sql`, `tentativas.test.sql` e `conceitos.test.sql`) e o fluxo
+Testes: pgTAP (13 arquivos, 251 testes, inclusive `rls.test.sql`, `tentativas.test.sql` e `conceitos.test.sql`) e o fluxo
 inteiro com dois usuários de teste contra o projeto real:
 `SUPABASE_CHAVE_SECRETA=<service_role> npx deno run -A scripts/testar-fluxo-mvp.ts` (o comando
 que obtém a chave está no cabeçalho do script). Cada execução cria uma turma na conta
@@ -401,8 +401,104 @@ Resposta aos testes de usabilidade de novembro (`docs/feedback-testes-nov.md`).
 - Testes: `ProximosPassosTest`, `PaginaRetornoTest`, `TurmaViewModelTest` (EDT do Swing, espera com prazo),
   `PoucosDadosTest`; capturas novas `turma-passos`, `turma-atividades`, `turma-juntar`, `passos-turma-*`.
 
+## Fase 2 — back-end da revisão do aluno (27/11/2026, branch `fase2-backend`, sai da `fase1-fluxo`)
+
+Contrato: `docs/contrato-api-fase2.md` (só acréscimos; o modo simulado do site ainda não tem estas ações).
+- Migration `20261127130000_revisao_aluno`: `numero_da_atividade(atividade)` (ordem `publicada_em, id` na turma;
+  a turma-api `listar_atividades` desempata igual), `minhas_atividades(aluno, turma?)` e
+  `revisao_tentativa(tentativa, aluno)` (LU403 se não for do aluno ou não estiver enviada). Só service_role.
+  **Regra anti-cola no Postgres:** com a sessão aberta, `correta`/`feedback`/`rubrica` somem do JSON; com a
+  sessão encerrada, vêm completos.
+- `aluno-api`: `enviar_respostas` + `questoes: [{questao_id, acertou}]` (lido de `tentativas.respostas`; null nas
+  abertas); ações `minhas_atividades` e `revisao_tentativa` (LU403 → `nao_matriculado`).
+- Testes: pgTAP `revisao.test.sql` (26; total 9 arquivos, 145), `scripts/testar-fluxo-mvp.ts` com o aluno 2
+  (`aluno2.teste@lumini-teste.example.com`, entra pelo QR sem convite) e a revisão antes/depois de encerrar.
+
+## Fase 2b — alternativas embaralhadas e confiança (28/11/2026, branch `fase2b-confianca`, sai da `fase2-backend`)
+
+Ideias do grupo inspiradas no LearnHarness; só back-end e contrato (`docs/contrato-api-fase2.md`, seção "Fase 2b").
+- **Embaralhar** (migration `20261128120000`): `chave_alternativa(tentativa, questao, alternativa)` = md5 dos três;
+  ordenar por ela dá a ordem da tentativa (estável ao recarregar, diferente entre alunos; as 24 ordens de 4
+  alternativas aparecem por igual no teste). `questoes_da_tentativa(tentativa)` = `questoes_aluno` com as
+  alternativas nessa ordem; a `aluno-api` (`entrar_sessao`) usa ela. **Ids originais**: a correção não muda, e
+  o site rotula A, B, C pela POSIÇÃO. `revisao_tentativa` usa a mesma ordem. Questões na ordem original.
+- **Confiança** (migration `20261128130000`): `confianca` opcional ("certeza" | "acho" | "chute"; outro valor =
+  null) em cada resposta de `enviar_respostas`; vai para `tentativas.respostas` (também nas abertas) e para
+  `respostas.confianca` (`registrar_resposta` ganhou o 7º parâmetro opcional; chamadas antigas valem).
+  **BKT igual** (testado: mesmas respostas com e sem confiança dão o mesmo domínio). `revisao_tentativa` devolve
+  `confianca` por questão. `confianca_turma(turma)` (turma-api `confianca`, só o dono): total, por conceito e
+  por aluno — n_respostas, n_com_confianca, erros_com_certeza, acertos_no_chute (só múltipla escolha respondida).
+- Testes: pgTAP `embaralhar.test.sql` (12) e `confianca.test.sql` (15) (11 arquivos, 172); script de fluxo confere
+  ordem estável, ordens diferentes entre os dois alunos (falha só por azar, ~1 em milhares), correção certa com a
+  ordem trocada (gabarito lido pela chave secreta, só no script) e a confiança gravada, devolvida e nas estatísticas.
+  jsonb não guarda a ordem das chaves: compare campo a campo.
+
+## Fase 3 — Estatísticas e mapa de cada aluno (29/11/2026, branch `fase3-estatisticas`, sai da `fase2b-confianca`)
+
+- **Banco** (migration `20261129120000_estatisticas`, só leitura, só service_role; a turma-api confere o dono):
+  `dominio_reprocessado(turma, ate, incluir_simulacao)` refaz o BKT pelas respostas até `ate` (agregado
+  `privado.bkt_refeito`, mesmos parâmetros e ordem `criado_em, id` do `registrar_resposta`; refeito até agora
+  bate com `dominio`, testado par a par). `estatisticas_turma` (resumo + tabela por conceito, piores primeiro,
+  alunos por estado com "sem dados" = membros sem resposta), `evolucao_turma` (por atividade encerrada: taxa de
+  acerto das tentativas, domínio médio logo depois = BKT refeito até a última sessão encerrada dela, e por
+  conceito a média e a anterior), `mapa_aluno`, `historico_aluno_conceito` (respostas em ordem com o domínio
+  depois de cada uma, confiança, erros com certeza e acertos no chute). Reais = `aluno_id`; simulação =
+  `sim-%` só com `incluir_simulacao` (a simulação não tem sessões: fica fora da taxa de acerto).
+- **turma-api:** `estatisticas` (junta as três + `confianca_turma`), `mapa_aluno`, `historico_conceito`; `grafo`
+  ganhou `alunos[].chave` (uuid do aluno real ou pseudônimo `sim-...`).
+- **Desktop:** aba **Estatísticas** (`ui/EstatisticasScreen.kt`): resumo, aviso "poucos dados" com o motivo
+  (< 5 alunos, < 2 atividades encerradas, < 5 respostas com confiança; `avisosPoucosDados`), tabela por conceito
+  (barra empilhada com cor + símbolo, colunas de confiança com dica ao passar o mouse via `TooltipArea`; clicar
+  abre o conceito no mapa), gráfico de evolução no Canvas (duas séries: forma, traço e legenda além da cor;
+  valores nos pontos) e destaques por atividade (`destaques`). "Incluir simulação" só aparece se houver.
+  **Mapa do aluno** (`ui/MapaAluno.kt`): clicar num aluno da lista pinta o mapa com o domínio dele
+  (`GrafoTurma.doAluno`, mesmo layout; "poucos dados" abaixo de 3 respostas dele no conceito, a turma segue com 5:
+  `ConceitoGrafo.minimoRespostas`), faixa "Mapa de X" + "Voltar à turma toda" (textos neutros, sem "dele/dela"),
+  e o painel vira o histórico
+  do conceito (gráfico do domínio resposta a resposta, ✓/✗, confiança). Estado em `TurmaViewModel`
+  (`estatisticas`, `incluirSimulacao`, `alunoSelecionado`, `mapaDoAluno`, `historico`, `conceitoEmFoco`).
+- Testes: pgTAP `estatisticas.test.sql` (30; 12 arquivos, 202); desktop `EstatisticasTest` e mais casos no
+  `TurmaViewModelTest` (50 testes no total); `ContrasteTest` ganhou "superficie sobre tinta" (a dica). Capturas
+  em `amostras/capturas/` (fora do git): `turma-estatisticas`, `estatisticas*`, `turma-mapa-do-aluno`,
+  `mapa-aluno-historico`.
+
+## Fase 4 — Revisão espaçada com flashcards (27/11/2026, branch `fase4-flashcards`, sai da `fase3-estatisticas`)
+
+Ideia do grupo (inspirada no LearnHarness). O aluno treina no site (do Aécio) com as próprias questões
+publicadas; aqui ficam o back-end, o contrato (`docs/contrato-api-fase2.md`, seção "Fase 4") e o pouco que o
+professor vê.
+- **Regras:** só **múltipla escolha** publicada (RN04), de atividades da turma do aluno com sessão **encerrada**
+  e **nenhuma aberta** (reabrir em sala esconde os cartões: nada vaza). **Sem Gemini.** O treino **não** entra no
+  BKT nem em `respostas`/`dominio`: vai para `treinos` (só inserção, gatilho como o de `respostas`).
+- **Banco** (migration `20261130120000_revisao_espacada`): `cartoes` (aluno, turma, atividade, questão; caixa 1..3,
+  `proxima_revisao`/`ultima_revisao` como data, acertos, erros) e `treinos` (conceitos do momento, alternativa,
+  acertou, confiança, `contou_para_caixa`, `caixa_depois`). **Leitner:** acerto sobe uma caixa (máx. 3), erro volta
+  à 1; intervalos 1, 3 e 7 dias. Só conta para a caixa a 1ª resposta a um cartão que está para hoje (vencido ou
+  novo); as outras só são registradas. "Hoje" = dia em `America/Sao_Paulo`; as funções aceitam `hoje` (só testes).
+  `cartao_id` determinístico (md5 de aluno:atividade:questão): o baralho é só leitura e a linha nasce na 1ª
+  resposta. Alternativas na ordem fixa do cartão (`chave_alternativa` com o id do cartão).
+  `revisao_baralho` (vencidos primeiro; depois novos de conceitos em "revisar", então "em desenvolvimento", menor
+  domínio primeiro; limite 1..50, padrão 10), `revisao_responder` (LU403 cartão alheio/indisponível, LU400
+  alternativa inválida), `revisao_resumo`, `treino_turma`, `treino_aluno_conceito`. Contagens por conceito usam os
+  conceitos **atuais** da questão (seguem as fusões). RLS: o aluno lê só as próprias linhas; funções só service_role.
+- **aluno-api:** `revisao_baralho`, `revisao_responder` (cartão inválido → `nao_matriculado`; alternativa
+  inválida → `erro_interno` 400), `revisao_resumo`. **turma-api:** `treino_turma`; `estatisticas` ganhou `treino`
+  e `historico_conceito` ganhou `treino: {n_treinos, acertos}`.
+- **Desktop:** seção "Treino fora de sala (flashcards)" no fim da aba Estatísticas (`SecaoTreino`: alunos treinando,
+  treinos em 7 dias, acerto, mais treinados, tabela por aluno com as caixas; frase "O treino não altera o domínio
+  estimado: acontece fora de sala.") e no histórico do conceito do mapa do aluno a linha "Treinou N vezes (X acertos)"
+  (`textoTreinoConceito`). Servidor antigo (sem `treino`) → seção vazia, sem quebrar.
+- Testes: pgTAP `revisao_espacada.test.sql` (49; 13 arquivos, 251); desktop `EstatisticasTest` (+3; 54 no total);
+  capturas `estatisticas-treino-fora-de-sala` e `mapa-aluno-historico`; script de fluxo etapas 8/9/9b.
+  **Rodado contra a pilha local** (`npx supabase start` + `functions serve` com `SITE_URL`; geração do `teste.pdf`
+  posta no cache local `geracoes` a partir de `amostras/resultado.json`, sem Gemini): fase 4 inteira ok. As 2
+  verificações do Realtime (eventos ao vivo da projeção) **falham só na pilha local**: em produção passam.
+  Não use o script local para conferir a projeção ao vivo.
+- **Aplicado em produção em 27/11/2026:** migration `20261130120000` e deploy de `aluno-api` e `turma-api`.
+  Script de fluxo inteiro contra a produção: "Tudo certo" (Realtime incluído).
+
 Ainda não existe: correção das abertas, edição na Revisão, prazo/liberação na publicação, gerar a partir do
-grafo, abas Materiais/Estatísticas, histórico semanal, "Ver alunos com dificuldade".
+grafo, aba Materiais, histórico semanal, "Ver alunos com dificuldade".
 
 ## Entrega anterior (21/10/2026) — atividade da 1ª VA (feita no Android, tag `demo-nivel2`)
 

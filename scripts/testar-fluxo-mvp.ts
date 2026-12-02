@@ -3,6 +3,12 @@
 //   aluno:     aceita convite → lê o QR → responde → vê o próprio grafo
 //   aluno 2:   NÃO aceita o convite → lê o QR → nao_matriculado com a turma → entrar_na_turma → responde
 //   professor: acompanha a sessão ao vivo (Realtime) → vê o grafo da turma → encerra
+//   aluno:     revê a atividade (fase 2): sem gabarito com a sessão aberta, gabarito completo depois de encerrar
+//   fase 2b:   alternativas embaralhadas por tentativa (estável ao recarregar, diferente entre alunos,
+//              correção pelo id) e confiança na resposta (gravada, devolvida na revisão, estatísticas)
+//   fase 3:    estatísticas, mapa de cada aluno e histórico do conceito (professor)
+//   fase 4:    revisão espaçada com flashcards: sem baralho com a sessão aberta → encerrar → baralho aparece
+//              (sem gabarito) → responder → caixa muda → domínio intacto → professor vê o treino
 // Também confere os erros do contrato (docs/contrato-api-mvp.md) e que o aluno não recebe gabarito.
 //
 // Uso (na raiz do repositório):
@@ -230,20 +236,47 @@ verificar(!/correta|feedback|rubrica|pagina_origem/.test(JSON.stringify(entrou.c
 const questoes: any[] = ativ?.questoes ?? [];
 const mc = questoes.filter((q) => q.tipo === "multipla_escolha");
 const abertas = questoes.filter((q) => q.tipo === "aberta");
-verificar(questoes.length > 0 && mc.every((q) => q.alternativas?.[0]?.id === "a") && abertas.every((q) => q.alternativas === null),
-  `${mc.length} de múltipla escolha (alternativas a, b, ...) e ${abertas.length} abertas (alternativas null)`);
+// A primeira alternativa não é mais sempre "a": a ordem é a da tentativa (fase 2b; ids conferidos abaixo).
+verificar(questoes.length > 0 && mc.every((q) => q.alternativas?.length >= 2) && abertas.every((q) => q.alternativas === null),
+  `${mc.length} de múltipla escolha (com alternativas) e ${abertas.length} abertas (alternativas null)`);
 const deNovo = await chamar("aluno-api", aluno.token, { acao: "entrar_sessao", token });
 verificar(deNovo.corpo?.tentativa_id === entrou.corpo?.tentativa_id, "ler o QR de novo devolve a mesma tentativa");
+// deno-lint-ignore no-explicit-any
+const ordemDe = (qs: any[]) => qs.map((q) => (q.alternativas ?? []).map((a: { id: string }) => a.id).join("")).join("|");
+verificar(ordemDe(deNovo.corpo?.atividade?.questoes ?? []) === ordemDe(questoes),
+  `alternativas na mesma ordem ao recarregar (${ordemDe(questoes)})`);
+verificar(mc.every((q) => [...q.alternativas.map((a: { id: string }) => a.id)].sort().join("") ===
+    "abcdefgh".slice(0, q.alternativas.length)), "ids das alternativas são os originais (a, b, ...), só a ordem muda");
+
+// Gabarito pela chave secreta (só o script; o aluno nunca recebe): id da alternativa certa de cada questão.
+const { data: atividadeBanco } = await admin.from("atividades").select("questoes").eq("id", atividadeId).single();
+const certa: Record<string, string> = {};
+// deno-lint-ignore no-explicit-any
+(atividadeBanco?.questoes ?? []).forEach((q: any, i: number) => {
+  const j = (q.alternativas ?? []).findIndex((a: { correta: boolean }) => a.correta);
+  if (j >= 0) certa[String(i + 1)] = String.fromCharCode(97 + j);
+});
 
 const enviado = await chamar("aluno-api", aluno.token, {
   acao: "enviar_respostas",
   tentativa_id: entrou.corpo?.tentativa_id,
-  respostas: questoes.map((q) => q.tipo === "aberta" ? { questao_id: q.id, texto: "Resposta aberta do teste." }
-    : { questao_id: q.id, alternativa_id: "a" }),
+  respostas: questoes.map((q) => q.tipo === "aberta" ? { questao_id: q.id, texto: "Resposta aberta do teste.", confianca: "acho" }
+    : { questao_id: q.id, alternativa_id: "a", confianca: "certeza" }),
 });
+const acertosEsperados1 = mc.filter((q) => certa[q.id] === "a").length;
+verificar(enviado.corpo?.acertos === acertosEsperados1,
+  `correção pelo id: "a" é a certa em ${acertosEsperados1} de ${mc.length}, onde quer que apareça`, enviado.corpo);
 verificar(enviado.status === 200 && enviado.corpo?.total_multipla_escolha === mc.length &&
   enviado.corpo?.abertas_aguardando_correcao === abertas.length,
   `enviar_respostas: acertou ${enviado.corpo?.acertos} de ${enviado.corpo?.total_multipla_escolha}`, enviado);
+// deno-lint-ignore no-explicit-any
+const porQuestao: any[] = enviado.corpo?.questoes ?? [];
+verificar(porQuestao.length === questoes.length &&
+  porQuestao.every((r, i) => r.questao_id === questoes[i].id &&
+    (questoes[i].tipo === "aberta" ? r.acertou === null : typeof r.acertou === "boolean")) &&
+  porQuestao.filter((r) => r.acertou === true).length === enviado.corpo?.acertos,
+  "enviar_respostas.questoes: acertou por questão (null nas abertas)", porQuestao);
+verificar(!/correta|feedback|rubrica/.test(JSON.stringify(enviado.corpo)), "resultado do envio sem gabarito");
 const repetido = await chamar("aluno-api", aluno.token, {
   acao: "enviar_respostas", tentativa_id: entrou.corpo?.tentativa_id, respostas: [],
 });
@@ -263,14 +296,56 @@ verificar(entrou2.status === 200 && entrou2.corpo?.tentativa_id && entrou2.corpo
   entrou2.corpo?.atividade?.turma?.id === turmaId, "entrar_na_turma: true → tentativa", entrou2);
 const turmasDepois = await chamar("aluno-api", aluno2.token, { acao: "minhas_turmas" });
 verificar(turmasDepois.corpo?.turmas?.some((t: { id: string }) => t.id === turmaId), "agora é aluno da turma (minhas_turmas)");
+// deno-lint-ignore no-explicit-any
+const questoes2: any[] = entrou2.corpo?.atividade?.questoes ?? [];
+// Probabilidade de coincidir em todas as questões de múltipla escolha: 1 em milhares (só por azar).
+verificar(ordemDe(questoes2) !== ordemDe(questoes),
+  `dois alunos, ordens diferentes (${ordemDe(questoes)} × ${ordemDe(questoes2)})`);
+const posicoes = mc.map((q) => questoes2.find((x) => x.id === q.id).alternativas
+  .findIndex((a: { id: string }) => a.id === certa[q.id]));
+// Aluno 2 marca a alternativa certa pelo id, na posição em que ela apareceu para ele, e diz "chute".
 const enviado2 = await chamar("aluno-api", aluno2.token, {
   acao: "enviar_respostas",
   tentativa_id: entrou2.corpo?.tentativa_id,
-  respostas: questoes.map((q) => q.tipo === "aberta" ? { questao_id: q.id, texto: "Outra resposta." }
-    : { questao_id: q.id, alternativa_id: "b" }),
+  respostas: questoes2.map((q) => q.tipo === "aberta" ? { questao_id: q.id, texto: "Outra resposta." }
+    : { questao_id: q.id, alternativa_id: q.alternativas[posicoes[mc.findIndex((m) => m.id === q.id)]].id, confianca: "chute" }),
 });
-verificar(enviado2.status === 200 && enviado2.corpo?.total_multipla_escolha === mc.length,
-  `aluno 2 respondeu: acertou ${enviado2.corpo?.acertos} de ${enviado2.corpo?.total_multipla_escolha}`, enviado2);
+verificar(enviado2.status === 200 && enviado2.corpo?.acertos === mc.length && enviado2.corpo?.total_multipla_escolha === mc.length,
+  `correção certa com a ordem trocada: a certa estava nas posições ${posicoes.map((p) => "ABCDEFGH"[p]).join(", ")} → ` +
+  `${enviado2.corpo?.acertos} de ${mc.length}`, enviado2);
+
+etapa("5c. Aluno: revisão com a sessão ainda aberta (anti-cola)");
+const tentativaId: string = entrou.corpo?.tentativa_id;
+const minhasAtiv = await chamar("aluno-api", aluno.token, { acao: "minhas_atividades", turma_id: turmaId });
+const item = minhasAtiv.corpo?.atividades?.[0];
+verificar(minhasAtiv.status === 200 && minhasAtiv.corpo?.atividades?.length === 1 && item?.tentativa_id === tentativaId &&
+  item?.atividade?.id === atividadeId && item?.atividade?.numero === 1 && item?.atividade?.titulo === ativ?.titulo &&
+  item?.turma?.id === turmaId && item?.acertos === enviado.corpo?.acertos &&
+  item?.total_multipla_escolha === mc.length && item?.gabarito_liberado === false && item?.enviada_em,
+  "minhas_atividades: a tentativa enviada, nº 1, gabarito_liberado false", minhasAtiv);
+const todas = await chamar("aluno-api", aluno.token, { acao: "minhas_atividades" });
+verificar(todas.corpo?.atividades?.some((a: { tentativa_id: string }) => a.tentativa_id === tentativaId),
+  "minhas_atividades sem turma_id traz todas as turmas");
+const revAberta = await chamar("aluno-api", aluno.token, { acao: "revisao_tentativa", tentativa_id: tentativaId });
+// deno-lint-ignore no-explicit-any
+const qRev: any[] = revAberta.corpo?.questoes ?? [];
+verificar(revAberta.status === 200 && revAberta.corpo?.gabarito_liberado === false && qRev.length === questoes.length,
+  "revisao_tentativa com a sessão aberta", revAberta);
+verificar(!/"(correta|feedback|rubrica)"/.test(JSON.stringify(revAberta.corpo)),
+  "sessão aberta: nenhum correta, feedback ou rubrica (os campos somem)", revAberta.corpo);
+verificar(JSON.stringify(qRev.map((q) => q.confianca)) ===
+    JSON.stringify(questoes.map((q) => q.tipo === "aberta" ? "acho" : "certeza")),
+  "revisao_tentativa devolve a confiança de cada questão", qRev.map((q) => q.confianca));
+verificar(ordemDe(qRev) === ordemDe(questoes), "revisão com as alternativas na ordem que o aluno viu");
+verificar(qRev.every((q, i) => q.acertou === porQuestao[i].acertou && q.minha_resposta &&
+    (q.tipo === "aberta" ? q.minha_resposta.texto : q.minha_resposta.alternativa_id === "a")),
+  "acertou e minha_resposta batem com o envio");
+const alheia = await chamar("aluno-api", aluno2.token, { acao: "revisao_tentativa", tentativa_id: tentativaId });
+verificar(alheia.status === 403 && alheia.corpo?.erro === "nao_matriculado", "um aluno não lê a tentativa de outro", alheia);
+const profLe = await chamar("aluno-api", prof.token, { acao: "revisao_tentativa", tentativa_id: tentativaId });
+verificar(profLe.corpo?.erro === "nao_matriculado", "nem o professor lê pela aluno-api", profLe);
+const lixo = await chamar("aluno-api", aluno.token, { acao: "revisao_tentativa", tentativa_id: "nao-e-uuid" });
+verificar(lixo.corpo?.erro === "nao_matriculado", "tentativa_id inválido → nao_matriculado", lixo);
 
 etapa("6. Professor: ao vivo e grafo");
 for (let i = 0; i < 20 && eventos.length < 2; i++) await esperar(250);
@@ -287,8 +362,45 @@ verificar(painel.corpo?.participantes?.some((p: { nome: string; enviada_em: stri
 const grafoTurma = await chamar("turma-api", prof.token, { acao: "grafo", turma_id: turmaId });
 verificar(grafoTurma.corpo?.conceitos?.some((c: { n_respostas: number }) => c.n_respostas > 0), "grafo da turma com respostas reais");
 const rotulos = (grafoTurma.corpo?.alunos ?? []).map((a: { rotulo: string }) => a.rotulo);
+const conceitosTurma = () => grafoTurma.corpo?.conceitos?.length ?? -1;
 verificar(rotulos.includes("Aluno Teste Lumini") && rotulos.includes("Aluna QR Teste Lumini"),
   "grafo lista os dois alunos pelo nome", rotulos);
+
+const conf = await chamar("turma-api", prof.token, { acao: "confianca", turma_id: turmaId });
+const esperadoConf: Record<string, number> = {
+  n_respostas: 2 * mc.length, n_com_confianca: 2 * mc.length,
+  erros_com_certeza: mc.length - acertosEsperados1, acertos_no_chute: mc.length,
+};
+// Compara campo a campo (o jsonb do Postgres não guarda a ordem das chaves).
+verificar(conf.status === 200 && Object.entries(esperadoConf).every(([k, v]) => conf.corpo?.turma?.[k] === v),
+  `confiança da turma: ${JSON.stringify(conf.corpo?.turma)}`, conf.corpo);
+const confAluno2 = conf.corpo?.alunos?.find((a: { nome: string }) => a.nome === "Aluna QR Teste Lumini");
+verificar(confAluno2?.acertos_no_chute === mc.length && confAluno2?.erros_com_certeza === 0, "confiança por aluno", conf.corpo?.alunos);
+verificar(conf.corpo?.conceitos?.length > 0 && conf.corpo.conceitos.every((c: { n_respostas: number }) => c.n_respostas > 0),
+  `confiança por conceito (${conf.corpo?.conceitos?.length} conceitos)`);
+const confAlheia = await chamar("turma-api", aluno.token, { acao: "confianca", turma_id: turmaId });
+verificar(confAlheia.status === 404, "aluno não vê as estatísticas de confiança da turma", confAlheia);
+
+etapa("6b. Professor: estatísticas e mapa de cada aluno (fase 3)");
+const est = await chamar("turma-api", prof.token, { acao: "estatisticas", turma_id: turmaId });
+verificar(est.status === 200 && est.corpo?.resumo?.n_alunos === 2 && est.corpo?.conceitos?.length > 0 &&
+  Array.isArray(est.corpo?.evolucao) && est.corpo?.confianca?.turma,
+  `estatisticas: ${est.corpo?.resumo?.n_alunos} alunos, ${est.corpo?.conceitos?.length} conceitos, ` +
+  `domínio estimado médio ${est.corpo?.resumo?.media_dominio}`, est.corpo);
+const chave2 = grafoTurma.corpo?.alunos?.find((a: { rotulo: string }) => a.rotulo === "Aluna QR Teste Lumini")?.chave;
+verificar(chave2 === aluno2.id, "grafo devolve a chave de cada aluno", grafoTurma.corpo?.alunos);
+const mapa2 = await chamar("turma-api", prof.token, { acao: "mapa_aluno", turma_id: turmaId, aluno: chave2 });
+verificar(mapa2.status === 200 && mapa2.corpo?.conceitos?.length === conceitosTurma(),
+  `mapa_aluno: ${mapa2.corpo?.conceitos?.filter((c: { p_dominio: number | null }) => c.p_dominio !== null).length} conceitos com dados`, mapa2.corpo);
+const conceitoMc = mc[0]?.conceitos?.[0];
+const hist2 = await chamar("turma-api", prof.token, { acao: "historico_conceito", turma_id: turmaId, aluno: chave2, conceito: conceitoMc });
+verificar(hist2.status === 200 && hist2.corpo?.respostas?.length > 0 && hist2.corpo.respostas.every((r: { confianca: string }) => r.confianca === "chute"),
+  `historico_conceito ("${conceitoMc}"): ${hist2.corpo?.respostas?.length} resposta(s), confiança "chute"`, hist2.corpo);
+for (const [acao, extra] of [["estatisticas", {}], ["mapa_aluno", { aluno: chave2 }],
+                             ["historico_conceito", { aluno: chave2, conceito: conceitoMc }]] as const) {
+  const r = await chamar("turma-api", aluno2.token, { acao, turma_id: turmaId, ...extra });
+  verificar(r.status === 404, `${acao}: aluno → 404`, r);
+}
 
 etapa("7. Aluno: meu grafo");
 const meuGrafo = await chamar("aluno-api", aluno.token, { acao: "meu_grafo", turma_id: turmaId });
@@ -304,12 +416,32 @@ const profGrafo = await chamar("aluno-api", prof.token, { acao: "meu_grafo", tur
 verificar(profGrafo.corpo?.erro === "nao_matriculado", "professor não tem 'meu grafo' na própria turma", profGrafo);
 
 etapa("8. Professor: entrada fechada e sessão encerrada");
+const baralhoAberta = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId });
+verificar(baralhoAberta.status === 200 && baralhoAberta.corpo?.pendentes_hoje === 0 && baralhoAberta.corpo?.cartoes?.length === 0,
+  "flashcards: com a sessão aberta, baralho vazio", baralhoAberta);
 const fim = await chamar("turma-api", prof.token, { acao: "encerrar_sessao", sessao_id: sessaoId });
 verificar(fim.corpo?.sessao?.aberta === false, "encerrar_sessao", fim);
 const qrFechado = await chamar("turma-api", prof.token, { acao: "token_qr", sessao_id: sessaoId });
 verificar(qrFechado.status === 409, "sem QR depois de encerrar", qrFechado);
 const tarde = await chamar("aluno-api", aluno.token, { acao: "entrar_sessao", token });
 verificar(tarde.corpo?.erro === "sessao_encerrada", "entrar depois de encerrar → sessao_encerrada", tarde);
+
+const revFechada = await chamar("aluno-api", aluno.token, { acao: "revisao_tentativa", tentativa_id: tentativaId });
+// deno-lint-ignore no-explicit-any
+const qFim: any[] = revFechada.corpo?.questoes ?? [];
+verificar(revFechada.corpo?.gabarito_liberado === true, "depois de encerrar: gabarito_liberado true", revFechada);
+verificar(qFim.filter((q) => q.tipo === "multipla_escolha").every((q) =>
+    q.alternativas?.length > 0 && q.alternativas.every((a: { correta: unknown; feedback: unknown }) =>
+      typeof a.correta === "boolean" && typeof a.feedback === "string") &&
+    q.alternativas.filter((a: { correta: boolean }) => a.correta).length === 1),
+  "depois de encerrar: cada alternativa com correta e feedback (uma correta por questão)", qFim);
+verificar(qFim.filter((q) => q.tipo === "aberta").every((q) => typeof q.rubrica === "string" && q.rubrica.length > 0),
+  "depois de encerrar: rubrica das abertas");
+verificar(qFim.every((q) => q.tipo !== "multipla_escolha" ||
+    q.acertou === q.alternativas.some((a: { id: string; correta: boolean }) => a.correta && a.id === q.minha_resposta?.alternativa_id)),
+  "acertou confere com o gabarito revelado");
+const minhasDepois = await chamar("aluno-api", aluno.token, { acao: "minhas_atividades", turma_id: turmaId });
+verificar(minhasDepois.corpo?.atividades?.[0]?.gabarito_liberado === true, "minhas_atividades: gabarito_liberado true");
 
 const sessao2 = await chamar("turma-api", prof.token, { acao: "abrir_sessao", atividade_id: atividadeId });
 verificar(sessao2.corpo?.sessao?.id && sessao2.corpo.sessao.id !== sessaoId, "nova sessão para a mesma atividade");
@@ -318,7 +450,77 @@ const fechada = await chamar("turma-api", prof.token, { acao: "encerrar_entrada"
 verificar(fechada.corpo?.sessao?.entrada_aberta === false && fechada.corpo?.sessao?.aberta === true, "encerrar_entrada", fechada);
 const barrado = await chamar("aluno-api", aluno.token, { acao: "entrar_sessao", token: token2 });
 verificar(barrado.corpo?.erro === "sessao_encerrada", "entrada fechada barra quem ainda não entrou", barrado);
+const baralhoReaberta = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId });
+verificar(baralhoReaberta.corpo?.pendentes_hoje === 0, "flashcards: atividade reaberta em sala → cartões somem", baralhoReaberta);
 await chamar("turma-api", prof.token, { acao: "encerrar_sessao", sessao_id: sessao2.corpo?.sessao?.id });
+
+etapa("9. Aluno: revisão espaçada com flashcards (fase 4)");
+const grafoAntes = (await chamar("aluno-api", aluno.token, { acao: "meu_grafo", turma_id: turmaId })).corpo?.conceitos;
+const aTreinar = (grafoAntes ?? []).filter((c: { estado: string }) => ["revisar", "em_desenvolvimento"].includes(c.estado));
+const baralho = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId });
+// deno-lint-ignore no-explicit-any
+const cartoes: any[] = baralho.corpo?.cartoes ?? [];
+verificar(baralho.status === 200 && (aTreinar.length === 0 || cartoes.length > 0),
+  `baralho depois de encerrar: ${cartoes.length} cartão(ões), ${baralho.corpo?.pendentes_hoje} pendente(s) hoje ` +
+  `(${aTreinar.length} conceito(s) em revisar/em desenvolvimento)`, baralho);
+verificar(!/"(correta|feedback|rubrica)"/.test(JSON.stringify(baralho.corpo)), "baralho sem gabarito (correta/feedback/rubrica)");
+verificar(cartoes.every((c) => c.turma?.id === turmaId && c.atividade?.id === atividadeId && c.caixa === 1 && c.novo === true &&
+    c.alternativas?.length >= 2 && new Set(c.alternativas.map((a: { id: string }) => a.id)).size === c.alternativas.length),
+  "cartões novos da atividade, caixa 1, alternativas com ids distintos", cartoes);
+const baralhoDeNovo = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId });
+verificar(JSON.stringify(baralhoDeNovo.corpo) === JSON.stringify(baralho.corpo), "baralho estável (mesmos ids e mesma ordem das alternativas)");
+const limitado = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId, limite: 1 });
+verificar(limitado.corpo?.cartoes?.length === Math.min(1, cartoes.length) && limitado.corpo?.pendentes_hoje === baralho.corpo?.pendentes_hoje,
+  "limite: 1 cartão, pendentes_hoje igual", limitado.corpo);
+
+if (cartoes.length > 0) {
+  const c0 = cartoes[0];
+  const escolha = c0.alternativas[0].id;
+  const r1 = await chamar("aluno-api", aluno.token, { acao: "revisao_responder", cartao_id: c0.cartao_id, alternativa_id: escolha, confianca: "acho" });
+  verificar(r1.status === 200 && typeof r1.corpo?.acertou === "boolean" && r1.corpo?.contou_para_caixa === true &&
+      r1.corpo?.nova_caixa === (r1.corpo?.acertou ? 2 : 1) && /^\d{4}-\d{2}-\d{2}$/.test(r1.corpo?.proxima_revisao ?? ""),
+    `revisao_responder: ${r1.corpo?.acertou ? "acertou → caixa 2" : "errou → caixa 1"}, volta em ${r1.corpo?.proxima_revisao}`, r1);
+  verificar(JSON.stringify(r1.corpo?.alternativas?.map((a: { id: string }) => a.id)) === JSON.stringify(c0.alternativas.map((a: { id: string }) => a.id)) &&
+      r1.corpo.alternativas.every((a: { correta: unknown; feedback: unknown }) => typeof a.correta === "boolean" && typeof a.feedback === "string"),
+    "resposta: feedback de cada alternativa, na ordem do baralho");
+  const gabarito = qFim.find((q) => q.questao_id === c0.questao_id)?.alternativas?.find((a: { correta: boolean }) => a.correta)?.id;
+  verificar(gabarito === undefined || r1.corpo?.alternativa_correta === gabarito, "alternativa_correta confere com a revisão da tentativa");
+  const r2 = await chamar("aluno-api", aluno.token, { acao: "revisao_responder", cartao_id: c0.cartao_id, alternativa_id: escolha });
+  verificar(r2.corpo?.contou_para_caixa === false && r2.corpo?.nova_caixa === r1.corpo?.nova_caixa &&
+      r2.corpo?.proxima_revisao === r1.corpo?.proxima_revisao, "mesmo cartão de novo hoje: registra, não mexe na caixa", r2.corpo);
+  const depois = await chamar("aluno-api", aluno.token, { acao: "revisao_baralho", turma_id: turmaId });
+  verificar(!depois.corpo?.cartoes?.some((c: { cartao_id: string }) => c.cartao_id === c0.cartao_id) &&
+      depois.corpo?.pendentes_hoje === baralho.corpo.pendentes_hoje - 1 && depois.corpo?.total_cartoes === 1,
+    "cartão respondido sai do baralho de hoje (total_cartoes 1)", depois.corpo);
+  const grafoDepois = (await chamar("aluno-api", aluno.token, { acao: "meu_grafo", turma_id: turmaId })).corpo?.conceitos;
+  verificar(JSON.stringify(grafoDepois) === JSON.stringify(grafoAntes), "domínio estimado intacto depois do treino");
+  const resumo = await chamar("aluno-api", aluno.token, { acao: "revisao_resumo", turma_id: turmaId });
+  const rt = resumo.corpo?.turmas?.[0];
+  verificar(resumo.corpo?.turmas?.length === 1 && rt?.turma?.id === turmaId && rt.total_cartoes === 1 && rt.treinos_7_dias === 2 &&
+      rt.cartoes_por_caixa?.[String(r1.corpo?.nova_caixa)] === 1 && rt.pendentes_hoje === depois.corpo?.pendentes_hoje &&
+      rt.conceitos_com_mais_cartoes?.length > 0, "revisao_resumo", resumo.corpo);
+
+  const alheio = await chamar("aluno-api", aluno2.token, { acao: "revisao_responder", cartao_id: c0.cartao_id, alternativa_id: escolha });
+  verificar(alheio.status === 403 && alheio.corpo?.erro === "nao_matriculado", "cartão de outro aluno → nao_matriculado", alheio);
+  const ruim = await chamar("aluno-api", aluno.token, { acao: "revisao_responder", cartao_id: "x", alternativa_id: "a" });
+  verificar(ruim.corpo?.erro === "nao_matriculado", "cartao_id fora do formato → nao_matriculado", ruim);
+  const altRuim = await chamar("aluno-api", aluno.token, { acao: "revisao_responder", cartao_id: c0.cartao_id, alternativa_id: "z" });
+  verificar(altRuim.status === 400 && altRuim.corpo?.erro === "erro_interno", "alternativa inexistente → erro_interno 400", altRuim);
+
+  etapa("9b. Professor: treino da turma (fase 4)");
+  const treino = await chamar("turma-api", prof.token, { acao: "treino_turma", turma_id: turmaId });
+  const ta = treino.corpo?.alunos?.find((a: { aluno_id: string }) => a.aluno_id === aluno.id);
+  verificar(treino.status === 200 && treino.corpo?.resumo?.n_alunos === 2 && treino.corpo?.resumo?.n_alunos_treinando === 1 &&
+      ta?.n_treinos === 2 && ta?.treinos_7_dias === 2 && ta?.cartoes_por_caixa?.[String(r1.corpo?.nova_caixa)] === 1 &&
+      treino.corpo?.conceitos?.length > 0, `treino_turma: ${ta?.n_treinos} treinos, acerto ${ta?.taxa_acerto}`, treino.corpo);
+  const estTreino = await chamar("turma-api", prof.token, { acao: "estatisticas", turma_id: turmaId });
+  verificar(estTreino.corpo?.treino?.resumo?.n_treinos === 2, "estatisticas traz o treino", estTreino.corpo?.treino);
+  const histTreino = await chamar("turma-api", prof.token,
+    { acao: "historico_conceito", turma_id: turmaId, aluno: aluno.id, conceito: c0.conceitos[0] });
+  verificar(histTreino.corpo?.treino?.n_treinos === 2, `historico_conceito ("${c0.conceitos[0]}"): treino ${JSON.stringify(histTreino.corpo?.treino)}`);
+  const treinoAluno = await chamar("turma-api", aluno.token, { acao: "treino_turma", turma_id: turmaId });
+  verificar(treinoAluno.status === 404, "treino_turma: aluno → 404", treinoAluno);
+}
 
 console.log(falhas === 0 ? "\nTudo certo." : `\n${falhas} verificação(ões) falharam.`);
 Deno.exit(falhas === 0 ? 0 : 1);
