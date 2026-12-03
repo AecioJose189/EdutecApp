@@ -28,8 +28,9 @@ jobs:
             tarefa: packageMsi
             formato: msi
             sufixo: windows-x64
+          # 22.04 de propósito: o .deb pede libasound2 (não libasound2t64) e instala do 22.04 em diante.
           - nome: Linux (.deb)
-            so: ubuntu-latest
+            so: ubuntu-22.04
             tarefa: packageDeb
             formato: deb
             sufixo: linux-amd64
