@@ -291,16 +291,17 @@ que obtém a chave está no cabeçalho do script). Cada execução cria uma turm
 ## Distribuição (28/10/2026, para a avaliação por pares)
 
 - Workflow `.github/workflows/desktop-instaladores.yml`: tag `v*` (ou à mão, quando estiver na `main`) →
-  `.msi` (windows-latest), `.deb` (ubuntu-latest), `.dmg` (macos-latest = Apple Silicon e macos-15-intel)
+  `.msi` (windows-latest), `.deb` (ubuntu-22.04, para instalar do 22.04 em diante), `.dmg` (macos-latest = Apple Silicon e macos-15-intel)
   → GitHub Release `v<versão>` com notas em português. Versão por `-PluminiVersao` (padrão 1.0.0).
   Instaladores **não assinados** (avisos do Windows/macOS explicados no guia). `.msi` com
   `perUserInstall` (sem administrador).
 - O servidor de retorno do login escuta só em `127.0.0.1:3737` (sem aviso de firewall); testado no `.deb`
   extraído e rodado no Xvfb sem `lumini.properties`: turmas e grafo reais, URL do Google gerada, retorno
   recebido (o login Google em si não dá para automatizar).
-- Guia de uma página para os avaliadores: `docs/GUIA-AVALIADOR.md` (marcadores `[LINK DOS PDFs DE TESTE]`
-  e `[CONTATO]`). Site do aluno: https://lumini-aluno.vercel.app. Os PDFs de teste devem ser gerados antes
-  com as opções padrão (5, múltipla escolha, média) para a resposta vir na hora (RN12).
+- Guia de uma página para os avaliadores: `docs/GUIA-AVALIADOR.md` (PDF do próprio
+  avaliador; contato pelas Issues). Site do aluno: https://lumini-aluno.vercel.app.
+- **v1.1.0** publicada em 03/12/2026. O workflow publica notas fixas: depois dele, troque por
+  `gh release edit <tag> --notes-file <arquivo>`.
 
 ## Conceitos sem duplicata (06/11/2026, branch `fase0-conceitos`)
 
