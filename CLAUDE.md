@@ -555,6 +555,21 @@ Os dois botões do painel do conceito no mapa da turma.
   27/11/2026 (reserva gemini-3.5-flash-lite, depois de dois 503 do principal; 67 s; 4 conceitos) e volta do cache em
   ~3 s. Cópia da resposta em `amostras/resultado-mc-5-media.json`.
 
+## Testes automatizados e CI (03/12/2026, branch `testes-automatizados`)
+
+- Workflow `.github/workflows/testes.yml` (push na `main`, todo PR, ou à mão): 4 jobs independentes —
+  desktop (`:desktop:test` no JDK 21 com xvfb), site do aluno (`tsc -b` + Vitest), Edge Functions (`deno check`
+  das 3 funções + `deno test` de `_shared/`) e banco (`supabase db start` + pgTAP). Nada vai à produção nem ao Gemini.
+- Validação da resposta da IA saiu de `gerar-atividade/index.ts` para `_shared/validacao.ts` (mesmo código:
+  `validarAtividade`, `encontrarCiclo`, `normalizarQuestao`, `FORMATOS`), testada em `validacao_test.ts`.
+- `npm:@supabase/supabase-js@2` não tem versão fixa: na 2.120 o `storage.exists()` virou GET em `/object/info`
+  (antes HEAD). `pdfExiste` já cobria; o simulador do `pdf_storage_test.ts` aceita os dois.
+- Deno local: `npx deno test -A --node-modules-dir=none supabase/functions/_shared/` (sem a flag o Deno procura
+  `node_modules`).
+- Novos: desktop `ContratoJsonTest`, `TurmaTest`, `SessaoEmArquivoTest` (93 no total); site `alunoApi.test.ts`,
+  `armazenamento.test.ts`, `Cronometro.test.tsx` e mais casos em `erros.test.ts` (74); Deno `validacao_test.ts`,
+  `auth_test.ts` (53).
+
 Ainda não existe: correção das abertas, edição na Revisão, prazo/liberação na publicação, aba Materiais,
 histórico semanal.
 

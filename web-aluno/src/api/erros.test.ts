@@ -1,6 +1,69 @@
 import { describe, expect, it } from 'vitest'
-import { ehProfessorDaTurma, explicarErro, turmaForaDaTurma } from './erros'
+import { codigoErro, ehProfessorDaTurma, explicarErro, turmaForaDaTurma } from './erros'
 import { ErroApi } from './tipos'
+
+describe('explicarErro', () => {
+  const codigos = [
+    'nao_autenticado',
+    'convite_invalido',
+    'qr_expirado',
+    'sessao_encerrada',
+    'nao_matriculado',
+    'tentativa_ja_enviada',
+    'tempo_esgotado',
+    'sem_conexao',
+    'erro_interno',
+  ]
+  it.each(codigos)('%s tem título e dica próprios', (codigo) => {
+    const e = explicarErro(new ErroApi(codigo, 'texto do servidor'))
+    expect(e.titulo.length).toBeGreaterThan(0)
+    expect(e.dica.length).toBeGreaterThan(0)
+    expect(e.mensagem).toBe('texto do servidor')
+  })
+  it('títulos diferentes para cada código', () => {
+    const titulos = codigos.map((c) => explicarErro(new ErroApi(c, '')).titulo)
+    expect(new Set(titulos).size).toBe(codigos.length)
+  })
+  it('só erros passageiros oferecem "Tentar de novo"', () => {
+    expect(explicarErro(new ErroApi('sem_conexao', '')).repetir).toBe(true)
+    expect(explicarErro(new ErroApi('erro_interno', '')).repetir).toBe(true)
+    expect(explicarErro(new ErroApi('tentativa_ja_enviada', '')).repetir).toBe(false)
+    expect(explicarErro(new ErroApi('sessao_encerrada', '')).repetir).toBe(false)
+  })
+  it('código desconhecido cai no erro_interno com a mensagem do servidor', () => {
+    const e = explicarErro(new ErroApi('codigo_novo_do_servidor', 'algo'))
+    expect(e.titulo).toBe(explicarErro(new ErroApi('erro_interno', '')).titulo)
+    expect(e.mensagem).toBe('algo')
+  })
+  it('erro que não é da API (exceção qualquer) vira erro_interno sem mensagem técnica', () => {
+    const e = explicarErro(new TypeError('Cannot read properties of undefined'))
+    expect(e.titulo).toBe('Algo deu errado')
+    expect(e.mensagem).toBe('')
+    expect(e.repetir).toBe(true)
+  })
+})
+
+describe('codigoErro', () => {
+  it('código do ErroApi ou null', () => {
+    expect(codigoErro(new ErroApi('qr_expirado', ''))).toBe('qr_expirado')
+    expect(codigoErro(new Error('x'))).toBeNull()
+    expect(codigoErro('texto')).toBeNull()
+  })
+})
+
+describe('turmaForaDaTurma (corpo malformado)', () => {
+  it('turma sem id ou nome devolve null', () => {
+    expect(turmaForaDaTurma(new ErroApi('nao_matriculado', '', { turma: { nome: 'IA' } }))).toBeNull()
+    expect(turmaForaDaTurma(new ErroApi('nao_matriculado', '', { turma: { id: 1, nome: 'IA' } }))).toBeNull()
+  })
+  it('código ausente vira texto vazio', () => {
+    expect(turmaForaDaTurma(new ErroApi('nao_matriculado', '', { turma: { id: 't', nome: 'IA' } }))).toEqual({
+      id: 't',
+      nome: 'IA',
+      codigo: '',
+    })
+  })
+})
 
 describe('turmaForaDaTurma', () => {
   it('devolve a turma do nao_matriculado', () => {

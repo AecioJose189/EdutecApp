@@ -8,16 +8,31 @@ const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
 const CAMINHO = "pdfs/abc.pdf";
 type Resp = number | "rede";
 
-/** Cada chamada consome a próxima resposta da fila do método (POST = envio, HEAD = existe?). */
+/**
+ * Cada chamada consome a próxima resposta da fila do método (POST = envio, HEAD = existe?).
+ * O `exists()` do supabase-js mudou: até ~2.4x fazia HEAD no objeto; na 2.120 faz GET em
+ * `/object/info/...` (e lança em erro que não seja 404). As duas formas contam como "HEAD" aqui,
+ * porque o import `npm:@supabase/supabase-js@2` pega a versão mais nova a cada deploy.
+ */
 function simular(filas: { POST?: Resp[]; HEAD?: Resp[] }) {
   const chamadas: string[] = [];
-  globalThis.fetch = ((entrada: string | Request, init?: RequestInit) => {
-    const metodo = (init?.method ?? (entrada instanceof Request ? entrada.method : "GET")) as "POST" | "HEAD";
+  globalThis.fetch = ((entrada: string | URL | Request, init?: RequestInit) => {
+    const bruto = init?.method ?? (entrada instanceof Request ? entrada.method : "GET");
+    const metodo = (bruto === "GET" ? "HEAD" : bruto) as "POST" | "HEAD";
     chamadas.push(metodo);
     const proxima = filas[metodo]?.shift();
-    if (proxima === undefined) throw new Error(`chamada inesperada: ${metodo}`);
+    if (proxima === undefined) throw new Error(`chamada inesperada: ${bruto} ${String(entrada)}`);
     if (proxima === "rede") return Promise.reject(new TypeError("falha de rede"));
-    if (metodo === "HEAD") return Promise.resolve(new Response(null, { status: proxima }));
+    if (bruto === "HEAD") return Promise.resolve(new Response(null, { status: proxima }));
+    if (bruto === "GET") {
+      // /object/info: 200 com os metadados; 404 como o Storage real (sem `code`).
+      const info = proxima === 200
+        ? { id: "1", name: CAMINHO, size: PDF.length }
+        : { statusCode: String(proxima), error: proxima === 404 ? "not_found" : "erro", message: "Object not found" };
+      return Promise.resolve(
+        new Response(JSON.stringify(info), { status: proxima, headers: { "content-type": "application/json" } }),
+      );
+    }
     const corpo = proxima === 200
       ? { Key: `materiais/${CAMINHO}`, Id: "1" }
       : proxima === 409
