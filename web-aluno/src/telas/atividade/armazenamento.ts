@@ -1,8 +1,8 @@
 // Guardado só no próprio celular, para não perder nada ao recarregar a página no meio da atividade.
 // As respostas são apagadas depois do envio; fica só o resultado ("acertou X de Y").
-import type { ResultadoEnvio, Tentativa } from '../../api/tipos'
+import type { Confianca, ResultadoEnvio, Tentativa } from '../../api/tipos'
 
-export type RespostaLocal = { alternativa_id: string } | { texto: string }
+export type RespostaLocal = ({ alternativa_id: string } | { texto: string }) & { confianca?: Confianca }
 export type RespostasLocais = Record<string, RespostaLocal>
 
 function ler<T>(armazem: Storage, chave: string): T | null {

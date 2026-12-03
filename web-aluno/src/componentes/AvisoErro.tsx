@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { explicarErro } from '../api/erros'
+import { ehProfessorDaTurma, explicarErro } from '../api/erros'
+import { useSessao } from '../sessao/SessaoProvider'
 
 /** Erro em linguagem simples: título, mensagem do servidor e o que fazer. */
 export function AvisoErro({
@@ -12,6 +13,7 @@ export function AvisoErro({
   children?: ReactNode
 }) {
   const e = explicarErro(erro)
+  const { sair } = useSessao()
   return (
     <div className="cartao aviso-erro" role="alert">
       <h2>
@@ -25,6 +27,11 @@ export function AvisoErro({
       {e.repetir && aoRepetir && (
         <button className="botao" onClick={aoRepetir}>
           Tentar de novo
+        </button>
+      )}
+      {ehProfessorDaTurma(erro) && (
+        <button className="botao" onClick={() => void sair()}>
+          Sair e entrar com outra conta
         </button>
       )}
       {children}

@@ -79,9 +79,11 @@ type Fase =
 function paraEnvio(respostas: RespostasLocais): Resposta[] {
   return Object.entries(respostas)
     .filter(([, r]) => respondida(r))
-    .map(([questao_id, r]) =>
-      'alternativa_id' in r ? { questao_id, alternativa_id: r.alternativa_id } : { questao_id, texto: r.texto.trim() },
-    )
+    .map(([questao_id, r]): Resposta => {
+      const base: Resposta =
+        'alternativa_id' in r ? { questao_id, alternativa_id: r.alternativa_id } : { questao_id, texto: r.texto.trim() }
+      return r.confianca ? { ...base, confianca: r.confianca } : base
+    })
 }
 
 function Respondendo({ tentativa }: { tentativa: Tentativa }) {
@@ -167,7 +169,13 @@ function Respondendo({ tentativa }: { tentativa: Tentativa }) {
 
       {fase.tipo === 'enviada' ? (
         fase.resultado ? (
-          <Resultado resultado={fase.resultado} turmaId={turmaId} automatico={fase.automatico} />
+          <Resultado
+            resultado={fase.resultado}
+            questoes={questoes}
+            tentativaId={id}
+            turmaId={turmaId}
+            automatico={fase.automatico}
+          />
         ) : (
           <JaEnviada turmaId={turmaId} />
         )

@@ -7,7 +7,10 @@ import { MinhasTurmas } from './telas/MinhasTurmas'
 import { NaoEncontrada } from './telas/NaoEncontrada'
 import { Privacidade } from './telas/Privacidade'
 import { Atividade } from './telas/atividade/Atividade'
+import { MinhasAtividades } from './telas/atividades/MinhasAtividades'
+import { RevisaoTentativa } from './telas/atividades/RevisaoTentativa'
 import { MeuGrafo } from './telas/grafo/MeuGrafo'
+import { Revisar } from './telas/revisar/Revisar'
 
 export function App() {
   return (
@@ -21,6 +24,9 @@ export function App() {
             <Route path="/convite/:codigo" element={<Convite />} />
             <Route path="/s/:token" element={<Atividade />} />
             <Route path="/turmas/:turmaId/grafo" element={<MeuGrafo />} />
+            <Route path="/atividades" element={<MinhasAtividades />} />
+            <Route path="/atividades/:tentativaId" element={<RevisaoTentativa />} />
+            <Route path="/revisar" element={<Revisar />} />
           </Route>
           <Route path="*" element={<NaoEncontrada />} />
         </Routes>
