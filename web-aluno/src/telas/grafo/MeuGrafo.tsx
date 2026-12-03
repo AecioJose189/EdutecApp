@@ -56,9 +56,14 @@ export function MeuGrafo() {
           />
         ))}
       {estado.tipo === 'ok' && (
-        <Link to={`/atividades?turma=${turmaId}`} state={{ turma }} className="botao largo secundario-btn">
-          Atividades desta turma
-        </Link>
+        <>
+          <Link to={`/revisar?turma=${turmaId}`} state={{ turma }} className="botao largo">
+            Revisar com cartões
+          </Link>
+          <Link to={`/atividades?turma=${turmaId}`} state={{ turma }} className="botao largo secundario-btn">
+            Atividades desta turma
+          </Link>
+        </>
       )}
     </main>
   )

@@ -4,6 +4,8 @@
 //   token    expirado | encerrada        → qr_expirado | sessao_encerrada
 //   token    fora                        → nao_matriculado com a turma; com entrar_na_turma: true, entra e abre
 //   token    fora-antigo                 → nao_matriculado sem a turma (como o servidor do MVP)
+//   token    professor                  → nao_matriculado do professor da turma (lendo o próprio QR)
+//   convite  PROFES                     → convite_invalido do professor da turma
 //   token    deslogado                  → nao_autenticado (sai e volta para o login)
 //   token    enviada                    → tentativa com ja_enviada = true
 //   token    rapida                     → prazo de 45 s (para ver o cronômetro acabar)
@@ -13,12 +15,16 @@
 //   tentativa exemplo-sem-gabarito      → revisão sem o gabarito (os campos não vêm)
 //   tentativa outra-pessoa (ou outra)   → nao_matriculado
 //   enviadas pelo QR nesta aba          → aparecem em minhas_atividades, sem o gabarito (sessão aberta)
+// Fase 4, revisão espaçada (só na Inteligência Artificial, depois de entrar com o convite K7QF2M):
+//   q1 já respondido e vencido hoje (caixa 2); q3 e q4 novos (conceitos em "em desenvolvimento" e "revisar");
+//   q2 é de conceito consolidado e não vira cartão novo. Responder guarda a caixa nesta aba.
 import {
   ErroApi,
   type AcoesAlunoApi,
   type Acao,
   type AtividadeFeita,
   type ConceitoAluno,
+  type Confianca,
   type Questao,
   type QuestaoRevisao,
   type RevisaoTentativa,
@@ -51,7 +57,7 @@ function guardar(chave: string, valor: unknown) {
 }
 
 /** Resposta guardada do aluno: questao_id → alternativa_id ou texto. */
-type RespostasGuardadas = Record<string, { alternativa_id?: string; texto?: string }>
+type RespostasGuardadas = Record<string, { alternativa_id?: string; texto?: string; confianca?: Confianca }>
 
 // Começa sem turmas: o caminho da demo é estado vazio → link de convite → turma.
 const turmasDoAluno = new Map<string, Turma>(lerGuardado<[string, Turma][]>('sim.turmas', []))
@@ -66,6 +72,9 @@ const respostasEnviadas: Record<string, { enviada_em: string; respostas: Respost
 export function reiniciarSimulacao() {
   turmasDoAluno.clear()
   enviadas.clear()
+  for (const k of Object.keys(cartoes)) delete cartoes[k]
+  Object.assign(cartoes, estadoInicialCartoes())
+  treinos.length = 0
   for (const k of Object.keys(respostasEnviadas)) delete respostasEnviadas[k]
 }
 
@@ -248,8 +257,8 @@ const EXEMPLOS: Record<string, TentativaEnviada> = {
     enviada_em: '2026-11-04T21:40:00.000Z',
     liberado: true,
     respostas: {
-      q1: { alternativa_id: 'b' },
-      q2: { alternativa_id: 'a' },
+      q1: { alternativa_id: 'b', confianca: 'certeza' },
+      q2: { alternativa_id: 'a', confianca: 'certeza' },
       q5: { texto: 'É quando o programa continua olhando as capturas para não parar no meio de uma troca.' },
     },
   },
@@ -301,6 +310,7 @@ function revisao(tentativaId: string): RevisaoTentativa {
         : r?.texto
           ? { texto: r.texto }
           : ({} as Record<string, never>),
+      confianca: r?.confianca ?? null,
     }
     if (q.tipo === 'aberta') {
       // Sem o gabarito o campo some (não vem null).
@@ -320,6 +330,12 @@ function revisao(tentativaId: string): RevisaoTentativa {
     ...placar(atividade, respostas),
     questoes,
   }
+}
+
+/** Como o servidor: maiúsculas e espaços nas pontas são aceitos; outro valor = não informado. */
+function lerConfianca(v: unknown): Confianca | undefined {
+  const c = typeof v === 'string' ? v.trim().toLowerCase() : ''
+  return c === 'certeza' || c === 'acho' || c === 'chute' ? c : undefined
 }
 
 function tentativa(token: string): Tentativa {
@@ -373,6 +389,81 @@ const GRAFO: ConceitoAluno[] = [
   },
 ]
 
+// ---------- Revisão espaçada (fase 4) ----------
+
+/** Dia de Brasília, "AAAA-MM-DD". */
+function hojeBrasilia(agora = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(agora)
+}
+function somarDias(dia: string, n: number): string {
+  const d = new Date(`${dia}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+const DIAS_POR_CAIXA: Record<number, number> = { 1: 1, 2: 3, 3: 7 }
+
+interface EstadoCartao {
+  caixa: number
+  proxima: string
+  /** Último dia em que a resposta contou para a caixa. */
+  contou_em: string | null
+}
+
+/** Cartões possíveis: questões de múltipla escolha das atividades com gabarito liberado (a 1 e a 2). */
+const CARTOES_SIMULADOS: { cartao_id: string; atividade: AtividadeSimulada; questao: string }[] = [
+  { cartao_id: 'cartao-q1', atividade: EXEMPLOS['exemplo-liberado'].atividade, questao: 'q1' },
+  { cartao_id: 'cartao-q2', atividade: EXEMPLOS['exemplo-liberado'].atividade, questao: 'q2' },
+  { cartao_id: 'cartao-q3', atividade: EXEMPLOS['exemplo-sem-gabarito'].atividade, questao: 'q3' },
+  { cartao_id: 'cartao-q4', atividade: EXEMPLOS['exemplo-sem-gabarito'].atividade, questao: 'q4' },
+]
+/** Ordem fixa das alternativas por cartão (os ids continuam os originais). */
+const ORDEM_CARTAO: Record<string, string[]> = {
+  'cartao-q1': ['c', 'b', 'd', 'a'],
+  'cartao-q2': ['b', 'd', 'a', 'c'],
+  'cartao-q3': ['b', 'c', 'a'],
+  'cartao-q4': ['c', 'a', 'b'],
+}
+
+function estadoInicialCartoes(): Record<string, EstadoCartao> {
+  // q1 respondido antes, na caixa 2, vencido hoje.
+  return { 'cartao-q1': { caixa: 2, proxima: hojeBrasilia(), contou_em: null } }
+}
+const cartoes: Record<string, EstadoCartao> = lerGuardado('sim.cartoes', estadoInicialCartoes())
+const treinos: { em: string; acertou: boolean }[] = lerGuardado('sim.treinos', [])
+
+function estadoDoConceito(nome: string) {
+  return GRAFO.find((c) => c.nome === nome)
+}
+
+/** Vencidos (mais atrasado, depois a caixa menor) e novos de conceitos em "revisar" / "em desenvolvimento". */
+function baralhoSimulado(): (typeof CARTOES_SIMULADOS)[number][] {
+  const hoje = hojeBrasilia()
+  const vencidos = CARTOES_SIMULADOS.filter((c) => cartoes[c.cartao_id] && cartoes[c.cartao_id].proxima <= hoje).sort(
+    (a, b) =>
+      cartoes[a.cartao_id].proxima.localeCompare(cartoes[b.cartao_id].proxima) ||
+      cartoes[a.cartao_id].caixa - cartoes[b.cartao_id].caixa,
+  )
+  const peso = (c: (typeof CARTOES_SIMULADOS)[number]) => {
+    const conceito = estadoDoConceito(BANCO[c.questao].conceitos[0])
+    if (!conceito || conceito.dominio === null) return null
+    if (conceito.estado === 'revisar') return conceito.dominio - 10
+    if (conceito.estado === 'em_desenvolvimento') return conceito.dominio
+    return null
+  }
+  const novos = CARTOES_SIMULADOS.filter((c) => !cartoes[c.cartao_id] && peso(c) !== null).sort(
+    (a, b) => peso(a)! - peso(b)!,
+  )
+  return [...vencidos, ...novos]
+}
+
+function cartaoParaAluno(c: (typeof CARTOES_SIMULADOS)[number], comGabarito: boolean) {
+  const q = BANCO[c.questao]
+  return ORDEM_CARTAO[c.cartao_id].map((aid) => {
+    const a = q.alternativas!.find((x) => x.id === aid)!
+    return comGabarito ? { id: a.id, texto: a.texto, correta: a.correta, feedback: a.feedback } : { id: a.id, texto: a.texto }
+  })
+}
+
 let esperaMs = 400
 /** Só para os testes: sem a espera que imita a rede. */
 export function semEsperaNaSimulacao() {
@@ -394,6 +485,8 @@ export async function chamarSimulada<A extends Acao>(
 
     case 'aceitar_convite': {
       const codigo = String(p.codigo).toUpperCase()
+      if (codigo === 'PROFES')
+        throw new ErroApi('convite_invalido', 'Você é o professor desta turma. Para entrar como aluno, use outra conta Google.')
       if (codigo === 'XXXXXX')
         throw new ErroApi('convite_invalido', 'Este link de convite não existe ou foi desativado.')
       const turma: Turma =
@@ -415,6 +508,9 @@ export async function chamarSimulada<A extends Acao>(
       }
       if (token === 'expirado') throw new ErroApi('qr_expirado', 'Este código QR já expirou.')
       if (token === 'encerrada') throw new ErroApi('sessao_encerrada', 'O professor já encerrou esta atividade.')
+      if (token === 'professor') {
+        throw new ErroApi('nao_matriculado', 'Você é o professor desta turma. Para responder como aluno, use outra conta Google.')
+      }
       if (token === 'fora-antigo') {
         throw new ErroApi('nao_matriculado', 'Sua conta não faz parte da turma desta atividade.')
       }
@@ -436,8 +532,11 @@ export async function chamarSimulada<A extends Acao>(
         throw new ErroApi('tentativa_ja_enviada', 'Você já enviou as respostas desta atividade.')
       }
       const respostas: RespostasGuardadas = {}
-      for (const r of p.respostas as { questao_id: string; alternativa_id?: string; texto?: string }[]) {
-        respostas[r.questao_id] = r.alternativa_id ? { alternativa_id: r.alternativa_id } : { texto: r.texto }
+      for (const r of p.respostas as { questao_id: string; alternativa_id?: string; texto?: string; confianca?: string }[]) {
+        respostas[r.questao_id] = {
+          ...(r.alternativa_id ? { alternativa_id: r.alternativa_id } : { texto: r.texto }),
+          ...(lerConfianca(r.confianca) ? { confianca: lerConfianca(r.confianca)! } : {}),
+        }
       }
       enviadas.add(id)
       guardar('sim.enviadas', [...enviadas])
@@ -478,6 +577,97 @@ export async function chamarSimulada<A extends Acao>(
 
     case 'revisao_tentativa':
       return revisao(String(p.tentativa_id)) as Saida
+
+    case 'revisao_baralho': {
+      const turmaId = p.turma_id === undefined ? null : String(p.turma_id)
+      const naTurma = turmasDoAluno.has(TURMA_IA.id) && (turmaId === null || turmaId === TURMA_IA.id)
+      if (turmaId !== null && !turmasDoAluno.has(turmaId)) {
+        return { cartoes: [], pendentes_hoje: 0, total_cartoes: 0 } as Saida
+      }
+      const limite = Math.min(50, Math.max(1, Number(p.limite ?? 10) || 10))
+      const todos = naTurma ? baralhoSimulado() : []
+      return {
+        cartoes: todos.slice(0, limite).map((c) => ({
+          cartao_id: c.cartao_id,
+          turma: { id: TURMA_IA.id, nome: TURMA_IA.nome, codigo: TURMA_IA.codigo },
+          atividade: { id: c.atividade.id, numero: c.atividade.numero, titulo: c.atividade.titulo },
+          questao_id: c.questao,
+          enunciado: BANCO[c.questao].enunciado,
+          conceitos: BANCO[c.questao].conceitos,
+          alternativas: cartaoParaAluno(c, false),
+          caixa: cartoes[c.cartao_id]?.caixa ?? 1,
+          novo: !cartoes[c.cartao_id],
+        })),
+        pendentes_hoje: todos.length,
+        total_cartoes: naTurma ? Object.keys(cartoes).length : 0,
+      } as Saida
+    }
+
+    case 'revisao_responder': {
+      const c = CARTOES_SIMULADOS.find((x) => x.cartao_id === String(p.cartao_id))
+      if (!c || !turmasDoAluno.has(TURMA_IA.id)) {
+        throw new ErroApi('nao_matriculado', 'Este cartão não está disponível para você.')
+      }
+      const q = BANCO[c.questao]
+      const alternativa = q.alternativas!.find((a) => a.id === String(p.alternativa_id))
+      if (!alternativa) throw new ErroApi('erro_interno', 'Alternativa inexistente nesta questão.')
+      const hoje = hojeBrasilia()
+      const antes = cartoes[c.cartao_id]
+      const paraHoje = !antes || antes.proxima <= hoje
+      const conta = paraHoje && antes?.contou_em !== hoje
+      let estado = antes ?? { caixa: 1, proxima: hoje, contou_em: null }
+      if (conta) {
+        // Acerto sobe uma caixa (máximo 3); erro volta para a 1. Cartão novo está na caixa 1.
+        const caixa = alternativa.correta ? Math.min(3, estado.caixa + 1) : 1
+        estado = { caixa, proxima: somarDias(hoje, DIAS_POR_CAIXA[caixa]), contou_em: hoje }
+      }
+      cartoes[c.cartao_id] = estado
+      treinos.push({ em: new Date().toISOString(), acertou: alternativa.correta })
+      guardar('sim.cartoes', cartoes)
+      guardar('sim.treinos', treinos)
+      return {
+        acertou: alternativa.correta,
+        alternativa_correta: q.alternativas!.find((a) => a.correta)!.id,
+        alternativas: cartaoParaAluno(c, true),
+        nova_caixa: estado.caixa,
+        proxima_revisao: estado.proxima,
+        contou_para_caixa: conta,
+      } as Saida
+    }
+
+    case 'revisao_resumo': {
+      if (!turmasDoAluno.has(TURMA_IA.id) || (p.turma_id !== undefined && String(p.turma_id) !== TURMA_IA.id)) {
+        return { turmas: [] } as Saida
+      }
+      const respondidos = Object.values(cartoes)
+      const semana = Date.now() - 7 * 86_400_000
+      const recentes = treinos.filter((t) => Date.parse(t.em) >= semana)
+      const porConceito = new Map<string, number>()
+      for (const id of Object.keys(cartoes)) {
+        const c = CARTOES_SIMULADOS.find((x) => x.cartao_id === id)
+        for (const nome of c ? BANCO[c.questao].conceitos : []) porConceito.set(nome, (porConceito.get(nome) ?? 0) + 1)
+      }
+      return {
+        turmas: [
+          {
+            turma: { id: TURMA_IA.id, nome: TURMA_IA.nome, codigo: TURMA_IA.codigo },
+            pendentes_hoje: baralhoSimulado().length,
+            total_cartoes: respondidos.length,
+            cartoes_por_caixa: {
+              '1': respondidos.filter((e) => e.caixa === 1).length,
+              '2': respondidos.filter((e) => e.caixa === 2).length,
+              '3': respondidos.filter((e) => e.caixa === 3).length,
+            },
+            treinos_7_dias: recentes.length,
+            acertos_7_dias: recentes.filter((t) => t.acertou).length,
+            conceitos_com_mais_cartoes: [...porConceito]
+              .map(([conceito, n_cartoes]) => ({ conceito, n_cartoes }))
+              .sort((a, b) => b.n_cartoes - a.n_cartoes)
+              .slice(0, 5),
+          },
+        ],
+      } as Saida
+    }
   }
   throw new ErroApi('erro_interno', 'Ação desconhecida.')
 }

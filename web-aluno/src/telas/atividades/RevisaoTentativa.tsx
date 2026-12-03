@@ -9,6 +9,7 @@ import type {
 } from '../../api/tipos'
 import { AvisoErro } from '../../componentes/AvisoErro'
 import { Carregando } from '../../componentes/Carregando'
+import { TEXTO_CONFIANCA } from '../../componentes/EscolhaConfianca'
 import { MarcaAcerto } from '../../componentes/MarcaAcerto'
 import { TextoLatex } from '../../componentes/TextoLatex'
 import { Topo } from '../../componentes/Topo'
@@ -121,6 +122,9 @@ function CartaoQuestao({ questao, numero, liberado }: { questao: QuestaoRevisao;
       <p className="enunciado">
         <TextoLatex texto={questao.enunciado} />
       </p>
+      {questao.confianca && (
+        <span className="rotulo-confianca">Você disse: {TEXTO_CONFIANCA[questao.confianca]}</span>
+      )}
       {questao.tipo === 'multipla_escolha' ? (
         <Alternativas questao={questao} liberado={liberado} />
       ) : (

@@ -35,7 +35,13 @@ export interface Tentativa {
   atividade: Atividade
 }
 
-export type Resposta = { questao_id: string; alternativa_id: string } | { questao_id: string; texto: string }
+/** Fase 2b: quão seguro o aluno está da resposta. Opcional; não muda o domínio estimado. */
+export type Confianca = 'certeza' | 'acho' | 'chute'
+
+export type Resposta = (
+  | { questao_id: string; alternativa_id: string }
+  | { questao_id: string; texto: string }
+) & { confianca?: Confianca }
 
 /** Uma questão no resultado do envio. `acertou: null` = aberta, aguardando correção. */
 export interface QuestaoCorrigida {
@@ -90,6 +96,8 @@ interface QuestaoRevisaoBase {
   enunciado: string
   conceitos: string[]
   minha_resposta: MinhaResposta
+  /** Fase 2b: vem sempre (null = não informou), mesmo sem o gabarito liberado. Servidor antigo: ausente. */
+  confianca?: Confianca | null
 }
 
 export interface QuestaoRevisaoMultipla extends QuestaoRevisaoBase {
@@ -125,6 +133,61 @@ export interface ConceitoAluno {
   n_respostas: number
 }
 
+// ---------- Fase 4: revisão espaçada (docs/contrato-api-fase2.md) ----------
+
+/** Turma como vem na revisão espaçada (sem `professor_nome`). */
+export interface TurmaResumida {
+  id: string
+  nome: string
+  codigo: string
+}
+
+/** Um cartão do baralho: uma questão de múltipla escolha já publicada, sem o gabarito. */
+export interface Cartao {
+  cartao_id: string
+  turma: TurmaResumida
+  atividade: AtividadeNumerada
+  questao_id: string
+  enunciado: string
+  conceitos: string[]
+  /** Ordem fixa por cartão; rotular A, B, C… pela posição, nunca pelo id. */
+  alternativas: Alternativa[]
+  /** Caixa de Leitner: 1, 2 ou 3. */
+  caixa: number
+  /** Ainda não respondido (caixa 1). */
+  novo: boolean
+}
+
+export interface Baralho {
+  cartoes: Cartao[]
+  /** Vencidos + novos disponíveis hoje, sem o limite. */
+  pendentes_hoje: number
+  /** Cartões já respondidos ao menos uma vez. */
+  total_cartoes: number
+}
+
+export interface RespostaCartao {
+  acertou: boolean
+  alternativa_correta: string
+  /** Na mesma ordem do baralho, com o gabarito e o feedback. */
+  alternativas: { id: string; texto: string; correta: boolean; feedback: string }[]
+  nova_caixa: number
+  /** "AAAA-MM-DD", dia de Brasília. */
+  proxima_revisao: string
+  /** false: segunda resposta no dia ou cartão ainda não vencido; a caixa não mudou. */
+  contou_para_caixa: boolean
+}
+
+export interface ResumoRevisaoTurma {
+  turma: TurmaResumida
+  pendentes_hoje: number
+  total_cartoes: number
+  cartoes_por_caixa: Record<'1' | '2' | '3', number>
+  treinos_7_dias: number
+  acertos_7_dias: number
+  conceitos_com_mais_cartoes: { conceito: string; n_cartoes: number }[]
+}
+
 /** Ações da Edge Function `aluno-api`: entrada → saída. */
 export interface AcoesAlunoApi {
   minhas_turmas: { entrada: Record<string, never>; saida: { turmas: Turma[] } }
@@ -140,6 +203,15 @@ export interface AcoesAlunoApi {
   minhas_atividades: { entrada: { turma_id?: string }; saida: { atividades: AtividadeFeita[] } }
   /** Fase 2. Só tentativa enviada do próprio aluno; qualquer outra → `nao_matriculado`. */
   revisao_tentativa: { entrada: { tentativa_id: string }; saida: RevisaoTentativa }
+  /** Fase 4. Sem `turma_id`, todas as turmas; `limite` padrão 10 (1 a 50). */
+  revisao_baralho: { entrada: { turma_id?: string; limite?: number }; saida: Baralho }
+  /** Fase 4. Não entra no domínio estimado. */
+  revisao_responder: {
+    entrada: { cartao_id: string; alternativa_id: string; confianca?: Confianca }
+    saida: RespostaCartao
+  }
+  /** Fase 4. Sem `turma_id`, todas as turmas do aluno. */
+  revisao_resumo: { entrada: { turma_id?: string }; saida: { turmas: ResumoRevisaoTurma[] } }
 }
 
 export type Acao = keyof AcoesAlunoApi

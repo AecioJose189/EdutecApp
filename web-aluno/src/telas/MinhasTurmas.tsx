@@ -9,6 +9,10 @@ import { useSessao } from '../sessao/SessaoProvider'
 export function MinhasTurmas() {
   const { usuario, sair } = useSessao()
   const { estado, repetir } = useChamada(() => chamarAlunoApi('minhas_turmas', {}), [])
+  // Só para o aviso "N cartões para hoje": se falhar, o botão Revisar aparece sem o número.
+  const resumo = useChamada(() => chamarAlunoApi('revisao_resumo', {}), [])
+  const pendentes =
+    resumo.estado.tipo === 'ok' ? resumo.estado.dados.turmas.reduce((n, t) => n + t.pendentes_hoje, 0) : null
 
   return (
     <main className="pagina">
@@ -51,9 +55,25 @@ export function MinhasTurmas() {
         ))}
 
       {estado.tipo === 'ok' && estado.dados.turmas.length > 0 && (
-        <Link to="/atividades" className="botao largo secundario-btn">
-          Minhas atividades
-        </Link>
+        <>
+          {pendentes !== null && pendentes > 0 ? (
+            <Link to="/revisar" className="cartao cartao-turma cartao-revisar">
+              <span className="etiqueta">Revisão de hoje</span>
+              <h2>
+                {pendentes} {pendentes === 1 ? 'cartão' : 'cartões'} para revisar
+              </h2>
+              <p className="secundario">Questões que o professor já aplicou, para você não esquecer.</p>
+              <span className="cartao-acao">Começar ›</span>
+            </Link>
+          ) : (
+            <Link to="/revisar" className="botao largo secundario-btn">
+              Revisar com cartões
+            </Link>
+          )}
+          <Link to="/atividades" className="botao largo secundario-btn">
+            Minhas atividades
+          </Link>
+        </>
       )}
 
       <div className="cartao dica">

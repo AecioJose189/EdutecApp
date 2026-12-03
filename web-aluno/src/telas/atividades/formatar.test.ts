@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatarEnvio, letra, textoAcertos } from './formatar'
+import { formatarEnvio, letra, textoAcertos, hojeEmBrasilia, quandoVolta } from './formatar'
 
 describe('formatarEnvio', () => {
   it('mostra data e hora no fuso pedido', () => {
@@ -23,5 +23,18 @@ describe('textoAcertos', () => {
 describe('letra', () => {
   it('vem da posição, não do id', () => {
     expect([0, 1, 2].map(letra)).toEqual(['A', 'B', 'C'])
+  })
+})
+
+describe('quandoVolta', () => {
+  it('fala em dias a partir de hoje', () => {
+    expect(quandoVolta('2026-12-03', '2026-12-03')).toBe('hoje')
+    expect(quandoVolta('2026-12-04', '2026-12-03')).toBe('amanhã')
+    expect(quandoVolta('2026-12-06', '2026-12-03')).toBe('em 3 dias (dom. 6/12)')
+    expect(quandoVolta('2026-12-10', '2026-12-03')).toMatch(/^em 7 dias \(qui\. 10\/12\)$/)
+  })
+  it('hoje é o dia de Brasília, não o UTC', () => {
+    // 01:30 UTC de 4/12 ainda é 22:30 de 3/12 em Brasília.
+    expect(hojeEmBrasilia(new Date('2026-12-04T01:30:00Z'))).toBe('2026-12-03')
   })
 })

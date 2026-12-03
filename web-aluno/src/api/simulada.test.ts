@@ -94,3 +94,74 @@ describe('revisao_tentativa', () => {
     )
   })
 })
+
+describe('confiança (fase 2b)', () => {
+  it('é guardada no envio e volta na revisão; valor inválido vira null', async () => {
+    await entrarNaTurmaIA()
+    const t = await chamarSimulada('entrar_sessao', { token: 'teste' })
+    await chamarSimulada('enviar_respostas', {
+      tentativa_id: t.tentativa_id,
+      respostas: [
+        { questao_id: 'q1', alternativa_id: 'b', confianca: 'chute' },
+        { questao_id: 'q2', alternativa_id: 'a', confianca: 'talvez' as never },
+      ],
+    })
+    const r = await chamarSimulada('revisao_tentativa', { tentativa_id: t.tentativa_id })
+    expect(r.questoes.map((q) => q.confianca)).toEqual(['chute', null, null, null, null])
+  })
+})
+
+describe('revisão espaçada (fase 4)', () => {
+  it('fora da turma o baralho vem vazio', async () => {
+    expect(await chamarSimulada('revisao_baralho', {})).toEqual({ cartoes: [], pendentes_hoje: 0, total_cartoes: 0 })
+    expect((await chamarSimulada('revisao_resumo', {})).turmas).toEqual([])
+  })
+
+  it('vencidos primeiro, depois novos de "revisar" e "em desenvolvimento"; sem o gabarito', async () => {
+    await entrarNaTurmaIA()
+    const b = await chamarSimulada('revisao_baralho', {})
+    expect(b.cartoes.map((c) => [c.questao_id, c.novo, c.caixa])).toEqual([
+      ['q1', false, 2],
+      ['q4', true, 1],
+      ['q3', true, 1],
+    ])
+    expect(b.pendentes_hoje).toBe(3)
+    expect(b.total_cartoes).toBe(1)
+    expect(JSON.stringify(b)).not.toMatch(/correta|feedback/)
+    expect((await chamarSimulada('revisao_baralho', { limite: 1 })).cartoes).toHaveLength(1)
+  })
+
+  it('acerto sobe a caixa; responder de novo no mesmo dia não conta', async () => {
+    await entrarNaTurmaIA()
+    const r = await chamarSimulada('revisao_responder', { cartao_id: 'cartao-q1', alternativa_id: 'b', confianca: 'acho' })
+    expect(r).toMatchObject({ acertou: true, alternativa_correta: 'b', nova_caixa: 3, contou_para_caixa: true })
+    expect(r.alternativas.map((a) => a.id)).toEqual(['c', 'b', 'd', 'a'])
+    expect(r.alternativas.every((a) => typeof a.feedback === 'string')).toBe(true)
+
+    const de_novo = await chamarSimulada('revisao_responder', { cartao_id: 'cartao-q1', alternativa_id: 'a' })
+    expect(de_novo).toMatchObject({ acertou: false, nova_caixa: 3, contou_para_caixa: false })
+    expect(de_novo.proxima_revisao).toBe(r.proxima_revisao)
+
+    const b = await chamarSimulada('revisao_baralho', {})
+    expect(b.cartoes.map((c) => c.questao_id)).toEqual(['q4', 'q3'])
+    const resumo = (await chamarSimulada('revisao_resumo', {})).turmas[0]
+    expect(resumo).toMatchObject({ pendentes_hoje: 2, total_cartoes: 1, treinos_7_dias: 2, acertos_7_dias: 1 })
+    expect(resumo.cartoes_por_caixa).toEqual({ '1': 0, '2': 0, '3': 1 })
+  })
+
+  it('erro num cartão novo fica na caixa 1, para amanhã', async () => {
+    await entrarNaTurmaIA()
+    const r = await chamarSimulada('revisao_responder', { cartao_id: 'cartao-q4', alternativa_id: 'b' })
+    expect(r).toMatchObject({ acertou: false, alternativa_correta: 'a', nova_caixa: 1, contou_para_caixa: true })
+  })
+
+  it('cartão inexistente → nao_matriculado; alternativa inexistente → erro_interno', async () => {
+    await entrarNaTurmaIA()
+    await expect(chamarSimulada('revisao_responder', { cartao_id: 'x', alternativa_id: 'a' })).rejects.toMatchObject({
+      codigo: 'nao_matriculado',
+    })
+    await expect(
+      chamarSimulada('revisao_responder', { cartao_id: 'cartao-q1', alternativa_id: 'z' }),
+    ).rejects.toBeInstanceOf(ErroApi)
+  })
+})

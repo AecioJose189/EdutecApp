@@ -13,3 +13,19 @@ export function textoAcertos(acertos: number, total: number): string | null {
 
 /** Rótulo da alternativa pela POSIÇÃO na lista (A, B, C…), nunca pelo id: as alternativas podem vir embaralhadas. */
 export const letra = (posicao: number) => String.fromCharCode(65 + posicao)
+
+/** Dia de hoje em Brasília ("AAAA-MM-DD"), o mesmo "hoje" da revisão espaçada no servidor. */
+export function hojeEmBrasilia(agora = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(agora)
+}
+
+/** Quando o cartão volta: "hoje", "amanhã", "em 3 dias (sáb., 5/12)". `proxima` e `hoje` em "AAAA-MM-DD". */
+export function quandoVolta(proxima: string, hoje: string): string {
+  const dias = Math.round((Date.parse(`${proxima}T12:00:00Z`) - Date.parse(`${hoje}T12:00:00Z`)) / 86_400_000)
+  if (Number.isNaN(dias)) return ''
+  if (dias <= 0) return 'hoje'
+  if (dias === 1) return 'amanhã'
+  const d = new Date(`${proxima}T12:00:00Z`)
+  const semana = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', timeZone: 'UTC' }).format(d)
+  return `em ${dias} dias (${semana} ${d.getUTCDate()}/${d.getUTCMonth() + 1})`
+}

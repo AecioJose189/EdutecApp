@@ -60,6 +60,15 @@ não vêm sem o gabarito).
 | `/atividades/tentativa-<token>` | A que você enviou por `/s/<token>`, sem o gabarito (na simulação, a sessão continua aberta). |
 | `/atividades/outra-pessoa` | `nao_matriculado`: "Atividade não encontrada". |
 
+### Fase 2b e 4: confiança e revisão com cartões
+
+| Abra | Resultado |
+|---|---|
+| `/s/<qualquer>`, marque uma alternativa | Aparece "Quão seguro você está?" (Tenho certeza / Acho que sei / Chutei, opcional; tocar de novo desmarca). Vai em `confianca` no envio e volta na revisão como "Você disse: …". |
+| `/` depois de `/convite/K7QF2M` | Cartão "Revisão de hoje: 3 cartões" (`revisao_resumo`). Sem pendentes, vira o botão "Revisar com cartões". |
+| `/revisar` (ou "Revisar com cartões" no mapa, com `?turma=`) | `revisao_baralho`: q1 vencido (caixa 2), q4 e q3 novos ("revisar" antes de "em desenvolvimento"). Cada cartão: escolher, confiança, "Conferir resposta" (`revisao_responder`), gabarito com o feedback da sua e da certa, e quando o cartão volta. No fim, o placar; depois, "Nada para revisar hoje". |
+| `/s/professor` ou `/convite/PROFES` | O professor da turma lendo o próprio QR / abrindo o próprio convite: "Você é o professor desta turma" e "Sair e entrar com outra conta". |
+
 Para recomeçar do zero, feche a aba (o estado simulado fica no sessionStorage).
 
 ## Telas
@@ -132,5 +141,8 @@ Variáveis `VITE_*` em Production e Preview: URL do Supabase, chave **pública**
 
 - Quando `entrar_sessao` volta com `ja_enviada: true`, o contrato não traz o resultado. Por isso, em outro
   aparelho o aluno vê só "Você já enviou esta atividade". Um campo opcional `resultado` resolveria isso.
-- Fase 2: o servidor de `minhas_atividades`, `revisao_tentativa` e de `questoes` no envio está na branch
-  `fase2-backend` (Júlio). Depois que entrar na `main` e for publicado, testar com `VITE_API_SIMULADA=false`.
+- Fases 2, 2b e 4: o servidor já está em produção (`minhas_atividades`, `revisao_tentativa`, `questoes` e
+  `confianca` no envio, `revisao_baralho`, `revisao_responder`, `revisao_resumo`). Testar com
+  `VITE_API_SIMULADA=false` antes da apresentação.
+- O professor lendo o próprio QR não tem código de erro próprio: o site reconhece pela mensagem
+  ("Você é o professor desta turma", `ehProfessorDaTurma` em `src/api/erros.ts`).
